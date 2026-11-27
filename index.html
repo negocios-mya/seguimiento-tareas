@@ -474,6 +474,20 @@ select.status[data-s="Cancelado"]{background:var(--gray-soft);color:var(--ink3)}
   .calgrid .dow{padding:5px 3px;font-size:10px}
   .cday .cev{white-space:normal;max-height:28px}
 }
+.fnotes{background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:12px 16px;margin-bottom:16px}
+.fn-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.fstat{font-size:11px;font-weight:700;padding:2px 9px;border-radius:20px;background:var(--green-soft);color:var(--green)}
+.fstat.st-En-pausa,.fn-banner.st-En-pausa{background:var(--amber-soft);color:var(--amber)}
+.fstat.st-Cerrado,.fn-banner.st-Cerrado{background:var(--blue-soft);color:var(--blue)}
+.fstat.st-Cancelado,.fn-banner.st-Cancelado{background:var(--gray-soft);color:var(--ink2)}
+.fn-banner{border-radius:8px;padding:8px 11px;font-size:13px;margin-bottom:8px}
+.fn-item{padding:7px 0;border-bottom:1px solid var(--line2)}
+.fn-item .ch{font-size:12px;color:var(--ink3);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.fn-item .ch b{color:var(--ink)}
+.fn-item p{margin:2px 0 0;white-space:pre-wrap}
+.fn-act{margin-left:auto;display:flex;gap:2px}
+.fchip{font-size:10px;margin-left:6px;padding:0 5px;border-radius:8px;background:var(--amber-soft);color:var(--amber);flex:none}
+.fchip.st-Cerrado{background:var(--blue-soft);color:var(--blue)}.fchip.st-Cancelado{background:var(--gray-soft);color:var(--ink3)}
 </style>
 </head>
 <body>
@@ -561,11 +575,11 @@ var CONFIG = {
    Esta misma lógica corre en el servidor (Google Apps Script) y en el
    modo demo del navegador. Aquí se decide QUIÉN PUEDE VER Y HACER QUÉ.
    =================================================================== */
-var MYA_CORE_VERSION = '3.0';
+var MYA_CORE_VERSION = '3.1';
 
 var MYA_SCHEMA = {
   Usuarios: ['usuario', 'nombre', 'cargo', 'area', 'jefe', 'puedeVer', 'rol', 'activo', 'salt', 'hash', 'creado', 'email', 'esAdmin', 'debeCambiar'],
-  Carpetas: ['id', 'dueno', 'padreId', 'nombre', 'tipo', 'color', 'orden', 'creado', 'creadoPor', 'eliminado'],
+  Carpetas: ['id', 'dueno', 'padreId', 'nombre', 'tipo', 'color', 'orden', 'creado', 'creadoPor', 'eliminado', 'estatus'],
   Tareas: ['id', 'dueno', 'carpetaId', 'titulo', 'descripcion', 'prioridad', 'estatus', 'fechaAsignacion',
     'fechaTentativa', 'fechaReal', 'asignadoPor', 'creadoPor', 'creado', 'actualizado', 'actualizadoPor',
     'comentarios', 'eliminado', 'mciId', 'enfoque', 'tipo', 'avisos', 'avisosEnviados', 'recurrenciaId', 'checklist'],
@@ -577,7 +591,9 @@ var MYA_SCHEMA = {
   Seguimientos: ['id', 'dueno', 'titulo', 'responsable', 'responsableNombre', 'queSeguir', 'proximaFecha', 'estatus', 'compartido',
     'tareaId', 'bitacora', 'avisado', 'creado', 'actualizado', 'eliminado'],
   Recurrentes: ['id', 'dueno', 'titulo', 'descripcion', 'carpetaId', 'prioridad', 'tipo', 'mciId', 'enfoque', 'frecuencia', 'dia', 'ajuste',
-    'inicio', 'fin', 'avisos', 'plantilla', 'ultimaGenerada', 'activo', 'creado', 'eliminado', 'intervalo']
+    'inicio', 'fin', 'avisos', 'plantilla', 'ultimaGenerada', 'activo', 'creado', 'eliminado', 'intervalo'],
+  /* v3.1: notas de proyecto (carpeta), sin estar atadas a una tarea */
+  NotasCarpeta: ['id', 'carpetaId', 'dueno', 'usuario', 'fecha', 'texto', 'tipo', 'editado', 'eliminado']
 };
 
 var MYA_ESTATUS = ['Pendiente', 'En progreso', 'Esperando respuesta', 'En revisión', 'Pausado', 'Completado', 'Cancelado'];
@@ -592,6 +608,7 @@ var MYA_MCI_ESTATUS = ['Activa', 'Cumplida', 'Pausada', 'Cancelada'];
 var MYA_SEG_ESTATUS = ['Abierto', 'En espera', 'Cerrado'];
 var MYA_FRECUENCIAS = ['diaria', 'semanal', 'mensual', 'anual'];
 var MYA_AJUSTES = ['ninguno', 'anterior', 'siguiente'];
+var MYA_CARPETA_ESTATUS = ['Activo', 'En pausa', 'Cerrado', 'Cancelado'];
 
 function createMyaCore(store) {
   function err(msg) { var e = new Error(msg); e.userFacing = true; return e; }
@@ -881,6 +898,24 @@ function createMyaCore(store) {
     }
   }
 
+  /* v3.1: avisos de notas/estatus de proyecto — al dueño del tablero y a su jefe (si lo ve), menos a quien escribe */
+  function notifyFolder(me, folder, mensaje) {
+    var set = {}; set[folder.dueno] = true;
+    var owner = userBy(folder.dueno); if (owner && owner.jefe) set[low(owner.jefe)] = true;
+    Object.keys(set).forEach(function (u) {
+      var x = userBy(u);
+      if (u === me.usuario || !x || !isTrue(x.activo) || !canSee(x, folder.dueno)) return;
+      store.insert('Notificaciones', { id: 'N' + store.uuid().slice(0, 12), para: u, de: me.usuario, tareaId: folder.id, dueno: folder.dueno,
+        tipo: 'notaCarpeta', mensaje: clip(mensaje, 600), fecha: store.now(), leida: 'FALSE' });
+    });
+  }
+  function folderFor(me, id) {
+    var f = findBy(liveFolders(), id);
+    if (!f) throw err('El proyecto no existe o fue eliminado.');
+    if (!canSee(me, f.dueno)) throw err('No tienes acceso a este proyecto.');
+    return f;
+  }
+
   var actions = {
     login: function (req) {
       var usuario = low(req.usuario);
@@ -949,6 +984,7 @@ function createMyaCore(store) {
             o.tarea = lt && (canSee(me, lt.dueno)) ? { id: lt.id, titulo: lt.titulo, estatus: lt.estatus, fechaTentativa: lt.fechaTentativa, dueno: lt.dueno } : null;
             return o;
           }),
+        notasCarpeta: liveRows('NotasCarpeta').filter(function (n) { return vis[n.dueno]; }),
         recurrentes: liveRows('Recurrentes').filter(function (r) { return r.dueno === me.usuario; }).map(function (r) { var o = copy(r); o.plantilla = parseJSON(r.plantilla, null); return o; }),
         today: store.today(), serverMs: store.nowMs()
       };
@@ -1396,6 +1432,55 @@ function createMyaCore(store) {
       return { ok: true, eliminadas: n };
     },
 
+    /* ---------- v3.1: notas y estatus del proyecto (carpeta) ---------- */
+    addFolderNote: function (req, me) {
+      var f = folderFor(me, req.carpetaId);
+      var texto = clip(req.texto, 3000);
+      if (!texto) throw err('Escribe la nota.');
+      var n = { id: 'Q' + store.uuid().slice(0, 10), carpetaId: f.id, dueno: f.dueno, usuario: me.usuario, fecha: store.now(), texto: texto,
+        tipo: 'nota', editado: '', eliminado: 'FALSE' };
+      store.insert('NotasCarpeta', n);
+      log(me, 'nota', 'Carpeta', f.id, f.dueno, 'nota', '', texto);
+      notifyFolder(me, f, nameOf(me.usuario) + ' agregó una nota al proyecto «' + f.nombre + '»: ' + texto);
+      return { nota: n };
+    },
+    editFolderNote: function (req, me) {
+      var n = findBy(liveRows('NotasCarpeta'), req.id);
+      if (!n) throw err('La nota no existe.');
+      if (n.usuario !== me.usuario) throw err('Solo quien escribió la nota puede editarla.');
+      var texto = clip(req.texto, 3000);
+      if (!texto) throw err('La nota no puede quedar vacía.');
+      var u = copy(n); u.texto = texto; u.editado = store.now();
+      store.update('NotasCarpeta', 'id', n.id, u);
+      log(me, 'editar nota', 'Carpeta', n.carpetaId, n.dueno, 'nota', n.texto, texto);
+      return { nota: u };
+    },
+    deleteFolderNote: function (req, me) {
+      var n = findBy(liveRows('NotasCarpeta'), req.id);
+      if (!n) throw err('La nota no existe.');
+      if (n.usuario !== me.usuario) throw err('Solo quien escribió la nota puede eliminarla.');
+      var u = copy(n); u.eliminado = 'TRUE'; store.update('NotasCarpeta', 'id', n.id, u);
+      log(me, 'eliminar nota', 'Carpeta', n.carpetaId, n.dueno, 'nota', n.texto, '');
+      return { ok: true };
+    },
+    setFolderStatus: function (req, me) {
+      var f = folderFor(me, req.id);
+      var estatus = MYA_CARPETA_ESTATUS.indexOf(req.estatus) >= 0 ? req.estatus : 'Activo';
+      var antes = str(f.estatus) || 'Activo';
+      var motivo = clip(req.motivo, 3000);
+      if (estatus === antes && !motivo) return { estatus: estatus };
+      if (estatus === 'En pausa' && estatus !== antes && !motivo) throw err('Escribe por qué el proyecto queda en pausa.');
+      var u = copy(f); u.estatus = estatus === 'Activo' ? '' : estatus;
+      store.update('Carpetas', 'id', f.id, u);
+      var texto = (estatus !== antes ? 'Estatus: ' + antes + ' → ' + estatus : 'Estatus: ' + estatus) + (motivo ? '. ' + motivo : '');
+      var n = { id: 'Q' + store.uuid().slice(0, 10), carpetaId: f.id, dueno: f.dueno, usuario: me.usuario, fecha: store.now(), texto: texto,
+        tipo: 'estatus', editado: '', eliminado: 'FALSE' };
+      store.insert('NotasCarpeta', n);
+      log(me, 'editar', 'Carpeta', f.id, f.dueno, 'estatus', antes, estatus);
+      notifyFolder(me, f, nameOf(me.usuario) + ' cambió el proyecto «' + f.nombre + '» a ' + estatus.toUpperCase() + (motivo ? ': ' + motivo : ''));
+      return { estatus: estatus, nota: n };
+    },
+
     /* ---------- Notificaciones ---------- */
     markRead: function (req, me) {
       var ids = req.all ? null : (req.ids || []);
@@ -1510,6 +1595,7 @@ function demoStore(){
     try{ var raw=localStorage.getItem(KEY); if(raw) mem=JSON.parse(raw); }catch(e){}
     try{ var rf=localStorage.getItem(KEY+'_files'); if(rf) files=JSON.parse(rf); }catch(e){}
     if(!mem){ mem={}; Object.keys(MYA_SCHEMA).forEach(function(k){ mem[k]=[]; }); seed(); }
+    Object.keys(MYA_SCHEMA).forEach(function(k){ if(!mem[k]) mem[k]=[]; });
     return mem;
   }
   function save(){ try{ localStorage.setItem(KEY, JSON.stringify(mem)); }catch(e){} }
@@ -1574,6 +1660,7 @@ function demoStore(){
     row('Recurrentes',{id:'P3',dueno:me,titulo:'Revisión de valuaciones de portafolio',descripcion:'',carpetaId:'',prioridad:'Alta',tipo:'Valuación',mciId:'M4',enfoque:'MCI',
       frecuencia:'mensual',intervalo:'6',dia:'31',ajuste:'anterior',inicio:'2026-06-01',fin:'',avisos:'30,15,7,1,V',plantilla:JSON.stringify({pasos:[],items:['Renta Equipos','Promarina','Rapi'],columnas:['Datos recibidos','Modelo actualizado','Revisado']}),ultimaGenerada:'',activo:'TRUE',creado:D(-3)+' 08:00:00'});
     row('Tareas',{id:'TA1',dueno:'achea',carpetaId:'',titulo:'Revisar tabla de pagos Joly con Martina',descripcion:'',prioridad:'Alta',estatus:'Pendiente',fechaAsignacion:D(-2),fechaTentativa:D(2),fechaReal:'',asignadoPor:'',creadoPor:'achea',creado:D(-2)+' 09:00:00',actualizado:D(-2)+' 09:00:00',actualizadoPor:'achea',comentarios:'[]',mciId:'',enfoque:'Esporádica',tipo:'Reuniones'});
+    row('NotasCarpeta',{id:'Q1',carpetaId:'C2',dueno:me,usuario:'achea',fecha:D(-4)+' 10:30:00',texto:'Priorizar el reporte del comité antes de nuevos análisis de RE.',tipo:'nota',editado:''});
     row('Seguimientos',{id:'S1',dueno:'achea',titulo:'Ajustes de budget de la oficina',responsable:'',responsableNombre:'Carolina',queSeguir:'Confirmar partidas de gastos administrativos y recibir la versión final antes del comité.',proximaFecha:D(0),estatus:'Abierto',compartido:'FALSE',tareaId:'',
       bitacora:JSON.stringify([{id:'B1',usuario:'achea',fecha:D(-5)+' 10:00:00',texto:'Carolina enviará la primera versión el viernes.'}]),avisado:'',creado:D(-8)+' 09:00:00',actualizado:D(-5)+' 10:00:00'});
     row('Seguimientos',{id:'S2',dueno:'achea',titulo:'Actualización de la tabla de pagos Joly',responsable:'mvaresio',responsableNombre:'',queSeguir:'Validar que la tabla refleje la reestructuración y los intereses de mora.',proximaFecha:D(2),estatus:'Abierto',compartido:'TRUE',tareaId:'T5',
@@ -1608,7 +1695,7 @@ if(DEMO) demoCore = createMyaCore(demoStore());
 var S = { token:null, me:null, people:[], folders:[], tasks:[], files:[], notifs:[], today:'',
   owner:null, view:'all', planTab:'semana', q:'', fEstatus:'', fPrioridad:'', sort:'urgencia', group:true, expanded:{},
   lastActivity:Date.now(), alertShown:false, adminSel:null,
-  mcis:[], tiempos:[], seguimientos:[], recurrentes:[], clockOffset:0, calMonth:null, tPeriod:'mes', segFilter:'abiertos' };
+  mcis:[], tiempos:[], seguimientos:[], recurrentes:[], notasCarpeta:[], fnAll:{}, clockOffset:0, calMonth:null, tPeriod:'mes', segFilter:'abiertos' };
 var VIEWS=['all','team','none','plan','admin','mci','cal','tiempo','seg'];
 var ENFOQUE_LABEL={MCI:'MCI · objetivo',Rutina:'Rutina / obligación',Fuego:'Fuego · urgente imprevisto','Esporádica':'Esporádica · día a día'};
 var ENFOQUE_COLOR={MCI:'var(--e-MCI)',Rutina:'var(--e-Rutina)',Fuego:'var(--e-Fuego)','Esporádica':'var(--e-Esp)','':'var(--e-none)'};
@@ -1644,6 +1731,7 @@ var ICON = {
   handshake:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" width="16" height="16"><circle cx="5" cy="5" r="2.2"/><circle cx="11" cy="5" r="2.2"/><path d="M1.5 13c.4-2.2 1.8-3.3 3.5-3.3S8 10.8 8.5 13M7.5 13c.4-2.2 1.8-3.3 3.5-3.3s3.1 1.1 3.5 3.3"/></svg>',
   play:'<svg viewBox="0 0 10 10"><path d="M2.5 1.5l6 3.5-6 3.5z" fill="currentColor"/></svg>',
   pause:'<svg viewBox="0 0 10 10"><path d="M2.2 1.5h2v7h-2zM5.8 1.5h2v7h-2z" fill="currentColor"/></svg>',
+  note:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.5 2.5h6l3 3v8h-9z"/><path d="M9.5 2.5v3h3M5.5 8.5h5M5.5 11h3.5"/></svg>',
   bellr:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="9" r="5"/><path d="M8 6.5V9l1.5 1M3 3l2-1.5M13 3l-2-1.5"/></svg>',
   repeat:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" width="11" height="11"><path d="M3 7a5 5 0 0 1 8.5-3.5L13 5M13 2v3h-3M13 9a5 5 0 0 1-8.5 3.5L3 11M3 14v-3h3"/></svg>'
 };
@@ -1748,7 +1836,7 @@ function enterApp(){
 }
 function endSession(msg){
   if(S.token && !DEMO){ try{ fetch(CONFIG.API_URL,{method:'POST',body:JSON.stringify({action:'logout',token:S.token})}); }catch(e){} }
-  S.token=null; S.me=null; S.tasks=[]; S.folders=[]; S.people=[]; S.files=[]; S.notifs=[]; S.mcis=[]; S.tiempos=[]; S.seguimientos=[]; S.recurrentes=[]; renderTimerPill();
+  S.token=null; S.me=null; S.tasks=[]; S.folders=[]; S.people=[]; S.files=[]; S.notifs=[]; S.mcis=[]; S.tiempos=[]; S.seguimientos=[]; S.recurrentes=[]; S.notasCarpeta=[]; renderTimerPill();
   try{ sessionStorage.removeItem('mya_tok'); }catch(e){}
   closeModal(); closeViewer(); clearThumbs(); $('#toast').className='hidden';
   $('#app').classList.add('hidden'); $('#login').classList.remove('hidden');
@@ -1758,7 +1846,7 @@ function endSession(msg){
 function loadData(){
   return api('data').then(function(d){
     S.me=d.me; S.people=d.people; S.folders=d.folders; S.tasks=d.tasks; S.files=d.files||[]; S.notifs=d.notifs||[]; S.today=d.today;
-    S.mcis=d.mcis||[]; S.tiempos=d.tiempos||[]; S.seguimientos=d.seguimientos||[]; S.recurrentes=d.recurrentes||[];
+    S.mcis=d.mcis||[]; S.tiempos=d.tiempos||[]; S.seguimientos=d.seguimientos||[]; S.recurrentes=d.recurrentes||[]; S.notasCarpeta=d.notasCarpeta||[];
     if(d.serverMs) S.clockOffset=Number(d.serverMs)-Date.now();
     renderTimerPill();
     NAMES={}; S.people.forEach(function(p){ NAMES[p.usuario]=p.nombre; });
@@ -1896,7 +1984,7 @@ function treeNode(f,own){
   var d=descendants(f.id), n=S.tasks.filter(function(t){ return d[t.carpetaId] && !closed(t); }).length;
   var h='<li><div class="trow'+(S.view===f.id?' active':'')+'">';
   h+='<button class="caret'+(kids.length?(open?' open':''):' none')+'" data-toggle="'+f.id+'" aria-label="Expandir">'+ICON.caret+'</button>';
-  h+='<button class="tbtn" data-nav="'+f.id+'"><span class="dot" style="background:'+esc(f.color||COLORS[0])+'"></span><span class="tname">'+esc(f.nombre)+'</span></button>';
+  h+='<button class="tbtn" data-nav="'+f.id+'"><span class="dot" style="background:'+esc(f.color||COLORS[0])+'"></span><span class="tname">'+esc(f.nombre)+'</span>'+(f.estatus?'<span class="fchip st-'+esc(f.estatus.replace(' ','-'))+'" title="'+esc(f.estatus)+'">'+(f.estatus==='En pausa'?'⏸':(f.estatus==='Cerrado'?'✓':'✕'))+'</span>':'')+'</button>';
   if(own) h+='<span class="tactions"><button class="iconbtn" title="Nueva subcarpeta" data-act="newSub" data-id="'+f.id+'">'+ICON.plus+'</button><button class="iconbtn" title="Editar" data-act="editFolder" data-id="'+f.id+'">'+ICON.edit+'</button><button class="iconbtn" title="Eliminar" data-act="delFolder" data-id="'+f.id+'">'+ICON.trash+'</button></span>';
   h+='<span class="tcount">'+(n||'')+'</span></div>';
   if(kids.length && open) h+='<ul class="tree">'+kids.map(function(k){return treeNode(k,own);}).join('')+'</ul>';
@@ -1926,6 +2014,7 @@ function renderMain(){
   var scope=scopeTasks(), m=metrics(scope);
   var h=boardHeader(title, f?f.tipo:'', f);
   if(crumbs.length) h=h.replace('</div>',' / '+crumbs.map(esc).join(' / ')+'</div>');
+  if(f) h+=folderNotesPanel(f);
   h+=kpiStrip(m);
   h+='<div class="toolbar">'+
      '<input class="input search" id="q" placeholder="Buscar tarea…" value="'+esc(S.q)+'">'+
@@ -2090,6 +2179,7 @@ function notifIcon(n){
   if(n.tipo==='adjunto') return '<span class="nicon file">'+ICON.clip+'</span>';
   if(n.tipo==='completada') return '<span class="nicon down">'+ICON.check+'</span>';
   if(n.tipo==='recordatorio') return '<span class="nicon rem">'+ICON.bellr+'</span>';
+  if(n.tipo==='notaCarpeta') return '<span class="nicon msg">'+ICON.note+'</span>';
   if(n.tipo==='seguimiento') return '<span class="nicon seg">'+ICON.handshake.replace(' width="16" height="16"','')+'</span>';
   return '<span class="nicon msg">'+ICON.chat+'</span>';
 }
@@ -2116,6 +2206,7 @@ function openNotif(id){
   var n=S.notifs.filter(function(x){return x.id===id;})[0]; if(!n) return;
   if(String(n.leida).toUpperCase()!=='TRUE'){ n.leida='TRUE'; api('markRead',{ids:[id]}).catch(function(){}); }
   $('#npanel').classList.add('hidden'); closeModal();
+  if(n.tipo==='notaCarpeta'){ if(!folderById(n.tareaId)) return toast('Este proyecto ya no existe.',true); S.owner=n.dueno; S.view=n.tareaId; render(); var fp=$('#fnotes'); if(fp) fp.scrollIntoView({block:'start'}); return; }
   if(n.tipo==='seguimiento'){ S.view='seg'; S.owner=S.me.usuario; render(); if(segById(n.tareaId)) openSeg(n.tareaId); else toast('Este seguimiento ya no existe.',true); return; }
   if(S.people.some(function(p){return p.usuario===n.dueno;})){ S.owner=n.dueno; if(['team','admin','seg'].indexOf(S.view)>=0) S.view='plan'; }
   render();
@@ -2428,7 +2519,7 @@ function closeViewer(){ $('#viewerRoot').innerHTML=''; }
 function downloadFile(id){
   fetchBlob(id).then(function(b){ var a=document.createElement('a'); a.href=b.url; a.download=b.nombre||'archivo'; document.body.appendChild(a); a.click(); a.remove(); }).catch(function(e){ toast(e.message,true); });
 }
-var FIELD_LABEL={mciId:'MCI',enfoque:'enfoque',tipo:'tipo de tarea',avisos:'avisos',seguimiento:'lista de seguimiento',titulo:'título',descripcion:'descripción',prioridad:'prioridad',estatus:'estatus',fechaTentativa:'fecha tentativa',fechaReal:'fecha real',carpetaId:'carpeta',comentario:'comentario',archivo:'archivo'};
+var FIELD_LABEL={estatus:'estatus',nota:'nota',mciId:'MCI',enfoque:'enfoque',tipo:'tipo de tarea',avisos:'avisos',seguimiento:'lista de seguimiento',titulo:'título',descripcion:'descripción',prioridad:'prioridad',estatus:'estatus',fechaTentativa:'fecha tentativa',fechaReal:'fecha real',carpetaId:'carpeta',comentario:'comentario',archivo:'archivo'};
 function histHtml(x){
   var who='<b>'+esc(nameOf(x.usuario)||x.usuario)+'</b>', when=esc(String(x.fecha).slice(0,16)), txt;
   if(x.accion==='editar'){
@@ -3306,6 +3397,64 @@ function openSeg(id){
   });
 }
 
+
+/* ---------------- v3.1: notas y estatus del proyecto (carpeta) ---------------- */
+var FST_LABEL={'Activo':'Activo','En pausa':'En pausa','Cerrado':'Cerrado','Cancelado':'Cancelado'};
+function folderNotes(fid){ return S.notasCarpeta.filter(function(n){ return n.carpetaId===fid; }).sort(function(a,b){ return String(b.fecha).localeCompare(String(a.fecha)); }); }
+function folderNotesPanel(f){
+  var notes=folderNotes(f.id), st=f.estatus||'Activo', all=S.fnAll[f.id];
+  var lastSt=notes.filter(function(n){ return n.tipo==='estatus'; })[0];
+  var h='<div class="fnotes" id="fnotes"><div class="fn-h"><b>Notas del proyecto</b><span class="fstat st-'+esc(st.replace(' ','-'))+'">'+esc(st)+'</span>'+
+    '<span class="hint" style="padding:0">'+notes.length+' nota'+(notes.length!==1?'s':'')+'</span><div class="spacer"></div>'+
+    '<button class="btn sm" data-v3="fnStatus" data-id="'+f.id+'">Cambiar estatus</button></div>';
+  if(st!=='Activo' && lastSt) h+='<div class="fn-banner st-'+esc(st.replace(' ','-'))+'"><b>'+esc(st)+'</b> desde el '+fmtDate(String(lastSt.fecha).slice(0,10))+' · '+esc(firstName(lastSt.usuario))+'<div style="margin-top:3px;white-space:pre-wrap">'+esc(lastSt.texto)+'</div></div>';
+  var shown=all?notes:notes.slice(0,3);
+  h+=shown.map(function(n){
+    var mine=n.usuario===S.me.usuario;
+    return '<div class="fn-item"><div class="ch"><b>'+esc(nameOf(n.usuario)||n.usuario)+'</b> · '+esc(String(n.fecha).slice(0,16))+(n.tipo==='estatus'?' <span class="ctype cambios" style="background:var(--violet-soft);color:var(--violet)">estatus</span>':'')+(n.editado?' <span style="color:var(--ink3)">(editada)</span>':'')+
+      (mine?'<span class="fn-act"><button class="btn sm ghost" data-v3="fnEdit" data-id="'+n.id+'">Editar</button><button class="btn sm ghost" style="color:var(--red)" data-v3="fnDel" data-id="'+n.id+'">Eliminar</button></span>':'')+
+      '</div><p>'+esc(n.texto)+'</p></div>';
+  }).join('');
+  if(notes.length>3) h+='<button class="btn sm ghost" data-v3="fnMore" data-id="'+f.id+'">'+(all?'Ver menos':'Ver las '+notes.length+' notas')+'</button>';
+  if(!notes.length) h+='<div class="hint" style="padding:2px 0 8px">Sin notas todavía. Úsalas para contexto del proyecto completo: por qué está en pausa, decisiones, acuerdos, próximos pasos.</div>';
+  h+='<div class="composer"><textarea class="input" id="fnText" maxlength="3000" placeholder="Nota sobre el proyecto completo (no de una tarea)…"></textarea><button class="btn sm primary" data-v3="fnAdd" data-id="'+f.id+'">Agregar nota</button></div></div>';
+  return h;
+}
+function addFolderNote(fid){
+  var el=$('#fnText'), txt=el?el.value:''; if(!txt.trim()) return toast('Escribe la nota',true);
+  guard(api('addFolderNote',{carpetaId:fid,texto:txt}),'Nota agregada').then(function(d){ S.notasCarpeta.push(d.nota); renderMain(); }).catch(function(){});
+}
+function editFolderNote(nid){
+  var n=S.notasCarpeta.filter(function(x){ return x.id===nid; })[0]; if(!n) return;
+  openModal('<div class="mh"><h3>Editar nota</h3><button class="btn ghost sm" data-close>Cerrar</button></div><div class="mb"><textarea class="input" id="fnE" maxlength="3000" style="min-height:140px">'+esc(n.texto)+'</textarea></div>'+
+    '<div class="mf"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="fnESave">Guardar</button></div>');
+  bindClose();
+  $('#fnESave').addEventListener('click',function(){ busy(true);
+    guard(api('editFolderNote',{id:nid,texto:$('#fnE').value}),'Nota actualizada').then(function(d){ S.notasCarpeta.forEach(function(x,i){ if(x.id===nid) S.notasCarpeta[i]=d.nota; }); closeModal(); renderMain(); }).catch(function(){ busy(false); });
+  });
+}
+function delFolderNote(nid){
+  confirmBox('Eliminar nota','¿Eliminar esta nota del proyecto?','Eliminar',function(){
+    return guard(api('deleteFolderNote',{id:nid}),'Nota eliminada').then(function(){ S.notasCarpeta=S.notasCarpeta.filter(function(x){ return x.id!==nid; }); renderMain(); });
+  });
+}
+function openFolderStatus(fid){
+  var f=folderById(fid); if(!f) return; var cur=f.estatus||'Activo';
+  openModal('<div class="mh"><h3>Estatus del proyecto · '+esc(f.nombre)+'</h3><button class="btn ghost sm" data-close>Cerrar</button></div><div class="mb">'+
+    '<div class="field"><label>Estatus</label><select class="input" id="fsE">'+['Activo','En pausa','Cerrado','Cancelado'].map(function(x){ return '<option'+(x===cur?' selected':'')+'>'+x+'</option>'; }).join('')+'</select></div>'+
+    '<div class="field"><label id="fsML">Motivo / explicación</label><textarea class="input" id="fsM" maxlength="3000" placeholder="Ej. En pausa hasta que el cliente entregue los estados financieros auditados; se retoma en enero."></textarea></div>'+
+    '<p class="help">El cambio y el motivo quedan como nota del proyecto'+(isMine()?'':' y '+esc(firstName(f.dueno))+' recibe un aviso')+'. Las tareas del proyecto no cambian.</p>'+
+    '</div><div class="mf"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="fsSave">Guardar</button></div>');
+  bindClose();
+  function sync(){ $('#fsML').textContent=$('#fsE').value==='En pausa'?'¿Por qué queda en pausa? (obligatorio)':'Motivo / explicación (opcional)'; }
+  $('#fsE').addEventListener('change',sync); sync();
+  $('#fsSave').addEventListener('click',function(){ busy(true);
+    guard(api('setFolderStatus',{id:fid,estatus:$('#fsE').value,motivo:$('#fsM').value}),'Estatus guardado').then(function(d){
+      f.estatus=d.estatus==='Activo'?'':d.estatus; if(d.nota) S.notasCarpeta.push(d.nota); closeModal(); render();
+    }).catch(function(){ busy(false); });
+  });
+}
+
 /* ---------------- Clics de las vistas v3 ---------------- */
 function v3Click(el, e){
   var a=el.getAttribute('data-v3'), id=el.getAttribute('data-id');
@@ -3326,6 +3475,11 @@ function v3Click(el, e){
   else if(a==='newSeg') openSeg(null);
   else if(a==='openSeg') openSeg(id);
   else if(a==='segFilter'){ S.segFilter=id; renderSeg(); }
+  else if(a==='fnAdd') addFolderNote(id);
+  else if(a==='fnEdit') editFolderNote(id);
+  else if(a==='fnDel') delFolderNote(id);
+  else if(a==='fnStatus') openFolderStatus(id);
+  else if(a==='fnMore'){ S.fnAll[id]=!S.fnAll[id]; renderMain(); }
 }
 
 /* ---------------- Inicio ---------------- */
